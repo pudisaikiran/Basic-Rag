@@ -14,6 +14,8 @@ runs (after a prompt change, a new model, a new guardrail, etc).
 """
 
 
+import os
+
 from langchain_groq import ChatGroq
 from langsmith import Client
 from openevals.llm import create_llm_as_judge
@@ -122,12 +124,21 @@ def run_evaluation():
         """Check the answer is supported by the retrieved context, not invented."""
         return groundedness_judge(outputs={"answer": outputs["answer"]}, context=outputs["context"])
 
-    logger.info("Running evaluation against dataset '%s'", DATASET_NAME)
+    eval_limit_raw = os.getenv("EVAL_LIMIT")
+    eval_limit = int(eval_limit_raw) if eval_limit_raw and int(eval_limit_raw) > 0 else None
+    data = (
+        list(client.list_examples(dataset_name=dataset.name, limit=eval_limit))
+        if eval_limit
+        else dataset.name
+    )
+
+    logger.info("Running evaluation against dataset '%s' (limit=%s)", DATASET_NAME, eval_limit)
     return client.evaluate(
         target,
-        data=dataset.name,
+        data=data,
         evaluators=[correctness_evaluator,
                 groundedness_evaluator],
+        max_concurrency=1,
         experiment_prefix="hr-policy-evalzz",
         description="HR policy assistant correctness + groundedness evaluation",
     )
