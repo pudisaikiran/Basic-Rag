@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AWS_REGION: eu-north-1
+  AWS_REGION: ap-south-2
   ECR_REPOSITORY: hr-assistant
   CONTAINER_NAME: hr-assistant
   APP_PORT: 8501
