@@ -12,4 +12,4 @@ logger = get_logger(__name__)
 def get_llm():
     """Return a Groq chat model. Reads GROQ_API_KEY from the environment."""
     logger.info("Initializing Groq LLM '%s'", config.LLM_MODEL_NAME)
-    return ChatGroq(model=config.LLM_MODEL_NAME)
+    return ChatGroq(model=config.LLM_MODEL_NAME, max_retries=5)

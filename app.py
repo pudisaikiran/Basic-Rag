@@ -3,6 +3,7 @@
 Run with:  streamlit run app.py
 """
 
+import groq
 import streamlit as st
 
 from hr_assistant.logger import get_logger
@@ -40,7 +41,12 @@ if question:
         st.markdown(question)
 
     with st.chat_message("assistant"):
-        with st.spinner("Thinking..."):
-            answer = ask(agent, question)
-        st.markdown(answer)
-    st.session_state.messages.append({"role": "assistant", "content": answer})
+        try:
+            with st.spinner("Thinking..."):
+                answer = ask(agent, question)
+        except groq.RateLimitError:
+            logger.warning("Groq rate limit reached while answering question")
+            st.warning("Rate limit reached — please wait a few seconds and try again.")
+        else:
+            st.markdown(answer)
+            st.session_state.messages.append({"role": "assistant", "content": answer})

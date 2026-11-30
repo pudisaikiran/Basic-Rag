@@ -13,7 +13,7 @@ JINA_API_KEY = os.getenv("JINA_API_KEY")
 
 # GUARD MODEL 
 
-GUARD_MODEL_NAME = "openai/gpt-oss-safeguard-20b"
+GUARD_MODEL_NAME = "openai/gpt-oss-20b"
 
 # TRACING 
 
