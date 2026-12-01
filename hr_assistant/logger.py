@@ -7,10 +7,15 @@ final answer) end up in one place, in one consistent format.
 
 import logging 
 import os 
+import tempfile
 from datetime import datetime
 
 
-LOGS_DIR = "logs"
+LOGS_DIR = (
+    os.path.join(tempfile.gettempdir(), "logs")
+    if os.getenv("AWS_LAMBDA_FUNCTION_NAME")
+    else "logs"
+)
 os.makedirs(LOGS_DIR , exist_ok=True)
 
 # One log file per run, named with the time the run started.

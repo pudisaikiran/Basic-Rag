@@ -1,0 +1,17 @@
+python-dotenv
+
+# LangChain & RAG core
+langchain
+langchain-core
+langchain-community
+langchain-groq
+langchain-text-splitters
+
+# Vector store
+langchain-qdrant
+qdrant-client
+
+# Serverless API
+fastapi
+mangum
+
