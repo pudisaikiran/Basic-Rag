@@ -99,7 +99,15 @@ jobs:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
           IMAGE="$REGISTRY/$ECR_REPOSITORY"
-          docker build --platform linux/amd64 -f Dockerfile.lambda -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
+          docker buildx build \
+            --platform linux/amd64 \
+            --provenance=false \
+            --sbom=false \
+            --load \
+            -f Dockerfile.lambda \
+            -t "$IMAGE:$GITHUB_SHA" \
+            -t "$IMAGE:latest" \
+            .
           docker push "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:latest"
           echo "image=$IMAGE:$GITHUB_SHA" >> "$GITHUB_OUTPUT"
