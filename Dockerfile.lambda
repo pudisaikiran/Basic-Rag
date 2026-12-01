@@ -1,0 +1,20 @@
+# AWS Lambda Python 3.11 container base image
+FROM public.ecr.aws/lambda/python:3.11
+
+# Install uv for fast dependency installation
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+
+WORKDIR ${LAMBDA_TASK_ROOT}
+
+# Install Python dependencies
+COPY requirements.txt .
+RUN uv pip install --system --no-cache -r requirements.txt
+
+# Copy application code and policy document
+COPY hr_assistant/ ./hr_assistant/
+COPY data/ ./data/
+COPY api.py .
+
+# Lambda handler: module.attribute inside ${LAMBDA_TASK_ROOT}
+CMD ["api.handler"]
+

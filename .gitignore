@@ -36,4 +36,6 @@ Thumbs.db
 # aws secrets 
 
 hrrag_accessKeys.csv
+hr-rag_accessKeys.csv
 key-to-connect.pem
+*.pem

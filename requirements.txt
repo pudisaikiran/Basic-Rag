@@ -23,9 +23,11 @@ jupyter
 ipykernel
 
 
-# web app 
+# web app & serverless API
 
 streamlit
+fastapi
+mangum
 
 # evaluations 
 
