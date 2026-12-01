@@ -18,6 +18,14 @@ def test_health_endpoint():
     assert response.json() == {"status": "ok"}
 
 
+def test_chat_ui_endpoints():
+    for path in ("/", "/chat"):
+        response = client.get(path)
+        assert response.status_code == 200
+        assert "HR Policy Assistant" in response.text
+        assert 'fetch("/ask"' in response.text
+
+
 def test_ask_endpoint_returns_answer():
     api._agent = None
     fake_agent = MagicMock()
