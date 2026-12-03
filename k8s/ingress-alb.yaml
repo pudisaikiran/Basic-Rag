@@ -1,0 +1,39 @@
+# Optional enterprise ALB + HTTPS + path routing + Route 53 Ingress.
+# Keep existing k8s/deployment.yaml and k8s/service.yaml (NLB) untouched, or deploy this
+# alongside EKS Auto Mode / AWS Load Balancer Controller for HTTPS + custom domain routing.
+#
+# Replace:
+#   - arn:aws:acm:ap-south-2:<ACCOUNT_ID>:certificate/<CERT_ID> with your ACM cert ARN
+#   - hr.example.com with your Route 53 hosted zone domain
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: hr-assistant-alb-ingress
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/certificate-arn: arn:aws:acm:ap-south-2:123456789012:certificate/replace-with-acm-cert-id
+    alb.ingress.kubernetes.io/healthcheck-path: /_stcore/health
+    external-dns.alpha.kubernetes.io/hostname: hr.example.com
+spec:
+  ingressClassName: alb
+  rules:
+    - host: hr.example.com
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: hr-assistant-api-service
+                port:
+                  number: 80
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: hr-assistant-service
+                port:
+                  number: 80

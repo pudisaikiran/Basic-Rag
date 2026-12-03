@@ -50,6 +50,20 @@ def vector_store_exists() -> bool:
     return client.collection_exists(config.QDRANT_COLLECTION_NAME)
 
 
+def upsert_documents_to_vector_store(chunks):
+    """Append chunks to an existing Qdrant collection, creating it if absent."""
+    if vector_store_exists():
+        logger.info(
+            "Adding %d chunk(s) to existing Qdrant collection '%s'",
+            len(chunks),
+            config.QDRANT_COLLECTION_NAME,
+        )
+        vector_store = load_vector_store()
+        vector_store.add_documents(chunks)
+        return vector_store
+    return build_vector_store(chunks)
+
+
 def get_retriever(vector_store, k: int = config.TOP_K_RESULTS):
     """Turn a vector store into a retriever
     that returns the top-k matching chunks."""

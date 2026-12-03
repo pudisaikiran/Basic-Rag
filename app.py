@@ -3,6 +3,8 @@
 Run with:  streamlit run app.py
 """
 
+import uuid
+
 import groq
 import streamlit as st
 
@@ -22,6 +24,9 @@ def get_agent():
 
 
 agent = get_agent()
+
+if "session_id" not in st.session_state:
+    st.session_state.session_id = uuid.uuid4().hex
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -43,7 +48,7 @@ if question:
     with st.chat_message("assistant"):
         try:
             with st.spinner("Thinking..."):
-                answer = ask(agent, question)
+                answer = ask(agent, question, session_id=st.session_state.session_id)
         except groq.RateLimitError:
             logger.warning("Groq rate limit reached while answering question")
             st.warning("Rate limit reached — please wait a few seconds and try again.")

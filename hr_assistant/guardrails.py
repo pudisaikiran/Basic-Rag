@@ -29,12 +29,31 @@ REFUSAL_MESSAGE = "Sorry, I can't help with that request."
 
 # assignment , you will use portkey gateway to replay chatgroq from guardllm
 
-_guard_llm = ChatGroq(
-    model=config.GUARD_MODEL_NAME,
-    temperature=0,
-    max_retries=5,
-    model_kwargs={"response_format": {"type": "json_object"}},
-)
+_guard_llm = None
+
+
+def _get_guard_llm():
+    """Lazily initialize the safety guard model ('groq' or AWS 'bedrock')."""
+    global _guard_llm
+    if _guard_llm is not None:
+        return _guard_llm
+
+    if config.GUARD_PROVIDER == "bedrock":
+        from langchain_aws import ChatBedrockConverse
+
+        _guard_llm = ChatBedrockConverse(
+            model=config.BEDROCK_LLM_MODEL_ID,
+            region_name=config.AWS_REGION,
+            temperature=0,
+        )
+    else:
+        _guard_llm = ChatGroq(
+            model=config.GUARD_MODEL_NAME,
+            temperature=0,
+            max_retries=5,
+            model_kwargs={"response_format": {"type": "json_object"}},
+        )
+    return _guard_llm
 
 
 
@@ -112,15 +131,25 @@ EXAMPLES
 
 # check safety 
 
+def _parse_guard_json(raw_text: str) -> dict:
+    """Parse JSON returned by the guard model, stripping optional markdown fences."""
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = cleaned.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    return json.loads(cleaned)
+
+
 def _check_safety(text: str, policy: str) -> tuple[bool, str]:
     """Return (is_safe, reason) for the given text under the given policy."""
-    response = _guard_llm.invoke(
+    guard_llm = _get_guard_llm()
+    response = guard_llm.invoke(
         [
             {"role": "system", "content": policy},
             {"role": "user", "content": text},
         ]
     )
-    result = json.loads(response.content)
+    content = response.content if isinstance(response.content, str) else json.dumps(response.content)
+    result = _parse_guard_json(content)
     is_safe = result.get("violation", 0) == 0
     reason = result.get("rationale", "")
     return is_safe, reason

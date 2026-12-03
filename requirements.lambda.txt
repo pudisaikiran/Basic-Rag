@@ -15,3 +15,10 @@ qdrant-client
 fastapi
 mangum
 
+# Enterprise AWS services
+boto3
+PyJWT[crypto]
+langchain-aws
+aws-xray-sdk
+redis
+

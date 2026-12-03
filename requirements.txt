@@ -29,6 +29,13 @@ streamlit
 fastapi
 mangum
 
+# enterprise AWS services
+boto3
+PyJWT[crypto]
+langchain-aws
+aws-xray-sdk
+redis
+
 # evaluations 
 
 openevals

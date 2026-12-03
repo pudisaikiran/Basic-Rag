@@ -4,18 +4,23 @@ Local run:   uvicorn api:app --reload
 Lambda CMD:  api.handler
 """
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 import groq
 from mangum import Mangum
 from pydantic import BaseModel, Field
 
+from hr_assistant.aws_auth import get_current_user
+from hr_assistant.aws_cache import check_rate_limit
+from hr_assistant.aws_dynamodb import get_session_history
+from hr_assistant.aws_observability import configure_xray, emit_cloudwatch_metric
 from hr_assistant.logger import get_logger
 from hr_assistant.pipeline import ask, build_hr_assistant
 
 logger = get_logger(__name__)
 
 app = FastAPI(title="HR Policy Assistant API")
+configure_xray(app)
 
 _agent = None
 
@@ -30,6 +35,7 @@ def get_agent():
 
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1)
+    session_id: str | None = None
 
 
 class AskResponse(BaseModel):
@@ -137,22 +143,45 @@ def health():
 
 
 @app.post("/ask", response_model=AskResponse)
-def ask_endpoint(payload: AskRequest):
+def ask_endpoint(payload: AskRequest, user: dict = Depends(get_current_user)):
     """Answer an HR policy question through the RAG pipeline and guardrails."""
     question = payload.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question must not be empty.")
 
+    if not check_rate_limit(user.get("sub", "anonymous")):
+        emit_cloudwatch_metric("ErrorCount", 1)
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests — please wait a minute and try again.",
+        )
+
     logger.info("=== API run: new question received ===")
     try:
-        answer = ask(get_agent(), question)
+        if payload.session_id or user.get("auth_enabled"):
+            answer = ask(
+                get_agent(),
+                question,
+                session_id=payload.session_id or "default",
+                user_id=user.get("sub", "anonymous"),
+            )
+        else:
+            answer = ask(get_agent(), question)
     except groq.RateLimitError:
+        emit_cloudwatch_metric("ErrorCount", 1)
         logger.warning("Groq rate limit reached while answering API request")
         raise HTTPException(
             status_code=429,
             detail="Rate limit reached — please wait a few seconds and try again.",
         )
     return AskResponse(answer=answer)
+
+
+@app.get("/history/{session_id}")
+def history_endpoint(session_id: str, limit: int = 50, user: dict = Depends(get_current_user)):
+    """Return persisted Q&A audit logs for a chat session from Amazon DynamoDB."""
+    items = get_session_history(session_id=session_id, limit=limit)
+    return {"session_id": session_id, "user_id": user.get("sub", "anonymous"), "items": items}
 
 
 # AWS Lambda entrypoint

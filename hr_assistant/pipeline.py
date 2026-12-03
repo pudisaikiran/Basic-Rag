@@ -5,8 +5,13 @@ both call. Each step is handled by its own small module.
 """
 
 
+import time
+
 from hr_assistant import config
 from hr_assistant.agent import create_hr_agent
+from hr_assistant.aws_cache import get_cached_answer, set_cached_answer
+from hr_assistant.aws_dynamodb import log_qa_interaction
+from hr_assistant.aws_observability import emit_cloudwatch_metric, xray_subsegment
 from hr_assistant.document_loader import load_document
 from hr_assistant.llm import get_llm
 from hr_assistant.splitter import split_into_chunks
@@ -65,27 +70,78 @@ def build_hr_assistant(file_path: str = config.DATA_FILE_PATH):
     return agent
 
 
-def ask(agent, question: str) -> str:
-    """Ask the agent a question and
-    return its final answer as plain text."""
+def _record_qa_audit(
+    session_id: str | None,
+    user_id: str,
+    question: str,
+    answer: str,
+    latency_ms: float,
+    blocked: bool,
+) -> None:
+    """Persist Q&A audit logs to DynamoDB and emit CloudWatch EMF metrics."""
+    emit_cloudwatch_metric("QuestionCount", 1)
+    emit_cloudwatch_metric("AnswerLatencyMs", latency_ms, unit="Milliseconds")
+    if blocked:
+        emit_cloudwatch_metric("BlockedRequestCount", 1)
+
+    if session_id:
+        try:
+            log_qa_interaction(
+                session_id=session_id,
+                question=question,
+                answer=answer,
+                user_id=user_id,
+                latency_ms=latency_ms,
+                blocked=blocked,
+            )
+        except Exception as exc:
+            logger.warning("Failed to persist Q&A audit log to DynamoDB: %s", exc)
+
+
+def ask(
+    agent,
+    question: str,
+    session_id: str | None = None,
+    user_id: str = "anonymous",
+) -> str:
+    """Ask the agent a question and return its final answer as plain text."""
+    started = time.perf_counter()
     logger.info("User question: %s", question)
-    
-    # input guard - to get safe inputs 
-    
-    input_is_safe, _ = check_input(question)
+
+    with xray_subsegment("guardrails.input"):
+        input_is_safe, _ = check_input(question)
     if not input_is_safe:
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        _record_qa_audit(session_id, user_id, question, REFUSAL_MESSAGE, latency_ms, blocked=True)
         return REFUSAL_MESSAGE
-    
-    response = agent.invoke({"messages": [{"role": "user", "content": question}]})
+
+    with xray_subsegment("cache.lookup"):
+        cached_answer = get_cached_answer(question)
+    if cached_answer is not None:
+        emit_cloudwatch_metric("CacheHitCount", 1)
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        _record_qa_audit(session_id, user_id, question, cached_answer, latency_ms, blocked=False)
+        return cached_answer
+    if config.REDIS_URL:
+        emit_cloudwatch_metric("CacheMissCount", 1)
+
+    with xray_subsegment("rag.agent_invoke", annotations={"provider": config.LLM_PROVIDER}):
+        response = agent.invoke({"messages": [{"role": "user", "content": question}]})
     answer = response["messages"][-1].content
     logger.info("Final answer: %s", answer)
-    
-    # output guard - to check if agent gives safe answer 
-    output_is_safe, _ = check_output(answer)
+
+    with xray_subsegment("guardrails.output"):
+        output_is_safe, _ = check_output(answer)
     if not output_is_safe:
+        latency_ms = (time.perf_counter() - started) * 1000.0
+        _record_qa_audit(session_id, user_id, question, REFUSAL_MESSAGE, latency_ms, blocked=True)
         return REFUSAL_MESSAGE
-    
-    
+
+    with xray_subsegment("cache.store"):
+        set_cached_answer(question, answer)
+
+    latency_ms = (time.perf_counter() - started) * 1000.0
+    _record_qa_audit(session_id, user_id, question, answer, latency_ms, blocked=False)
     return answer
 
 
