@@ -83,16 +83,18 @@ python infra/setup_aws_resources.py --region ap-south-2 --prefix hr-assistant --
 
 ---
 
-## 4. Messaging: S3 -> SQS / EventBridge -> Lambda Async Re-Indexing
+## 4. Messaging: S3 -> SQS / EventBridge -> Lambda (or CLI Worker) Async Re-Indexing
 
-- Worker entrypoint: `ingest_worker.handler` (`ingest_worker.py`).
+- Worker entrypoint: `ingest_worker.handler` (`ingest_worker.py`) — also supports long-polling directly via `python ingest_worker.py` (`SQS_QUEUE_URL`).
 - Automatically parses **S3 ObjectCreated**, **SQS batches wrapping S3 events**, and **EventBridge `aws.s3` events**.
-- Whenever a new HR document PDF or text file is uploaded to S3, Lambda extracts text (using Textract for scans/PDFs), chunks it, and calls `upsert_documents_to_vector_store()` against Qdrant Cloud.
+- Whenever a new HR document (`.txt`, `.pdf`, scanned image, or **`.zip` archive** containing multiple `.txt`/`.md`/`.pdf`/image files) is uploaded to S3, the worker extracts text, chunks it, calls `upsert_documents_to_vector_store()` against Qdrant Cloud, and invalidates ElastiCache Redis.
 
 ```bash
-# Example SQS queue + Lambda event source mapping
+# Example SQS queue + Lambda or local worker poll
 aws sqs create-queue --queue-name hr-doc-ingest-queue --region ap-south-2
 # Point S3 Event Notification (s3:ObjectCreated:*) -> SQS queue -> ingest_worker.handler
+# Or poll directly with SQS_QUEUE_URL set:
+python ingest_worker.py --once
 ```
 
 ---
@@ -108,15 +110,12 @@ aws sqs create-queue --queue-name hr-doc-ingest-queue --region ap-south-2
 
 ---
 
-## 6. Monitoring: CloudWatch EMF Metrics/Alarms + AWS X-Ray
+## 6. Monitoring: CloudWatch Metrics, CloudWatch Logs, Alarms + AWS X-Ray
 
-- **CloudWatch EMF Metrics** (`hr_assistant/aws_observability.py`):
-  - Zero-latency structured JSON (`_aws.CloudWatchMetrics`) emitted to CloudWatch Logs under namespace `CLOUDWATCH_NAMESPACE` (default `HRPolicyAssistant`):
-    - `QuestionCount` (`Count`)
-    - `BlockedRequestCount` (`Count`)
-    - `ErrorCount` (`Count`)
-    - `AnswerLatencyMs` (`Milliseconds`)
-    - `IngestedDocumentsCount`, `IngestedChunksCount`
+- **CloudWatch Metrics & Logs** (`hr_assistant/aws_observability.py`):
+  - Emits structured CloudWatch EMF JSON to stdout for Lambda/EKS (`QuestionCount`, `CacheHitCount`, `CacheMissCount`, `BlockedRequestCount`, `ErrorCount`, `AnswerLatencyMs`, `IngestedDocumentsCount`, `IngestedChunksCount`).
+  - Set `CLOUDWATCH_PUSH_METRICS=true` to also push metrics directly to AWS CloudWatch via `boto3.put_metric_data` (works from EC2, EKS, or local laptop without CloudWatch Agent).
+  - Set `CLOUDWATCH_LOG_GROUP=/hr-assistant/app` to stream application logs directly to AWS CloudWatch Logs (`Log groups`).
 - **CloudWatch Alarm example** (alert if high latency or error spike):
   ```bash
   aws cloudwatch put-metric-alarm \

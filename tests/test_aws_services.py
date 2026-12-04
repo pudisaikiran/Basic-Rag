@@ -94,6 +94,22 @@ def test_load_s3_documents_plain_text_and_textract():
 
     assert extracted == "Scanned HR Policy\nLine Two"
 
+    # Cross-region S3 (ap-south-2) + Textract (ap-south-1) falls back cleanly to S3 download + pypdf
+    from botocore.exceptions import ClientError
+
+    err_client = MagicMock()
+    err_client.start_document_text_detection.side_effect = ClientError(
+        {"Error": {"Code": "InvalidS3ObjectException", "Message": "Cross-region S3"}},
+        "StartDocumentTextDetection",
+    )
+    with patch("hr_assistant.aws_storage.boto3.client", return_value=err_client), patch(
+        "hr_assistant.aws_storage.download_s3_object", return_value=b"%PDF-fake"
+    ), patch("hr_assistant.aws_storage._extract_pdf_with_pypdf", return_value="PDF Text"):
+        fallback_text = extract_text_with_textract(
+            bucket="hr-rag", key="doc.pdf", region_name="ap-south-2", textract_region="ap-south-1"
+        )
+    assert fallback_text == "PDF Text"
+
 
 def test_dynamodb_log_and_history_query():
     fake_table = MagicMock()
@@ -123,6 +139,21 @@ def test_dynamodb_log_and_history_query():
     assert saved_item["latency_ms"] == 124
     assert len(items) == 1
     assert items[0]["answer"] == "3 days."
+
+    # Also supports tables created with lowercase pk/sk keys
+    lowercase_table = MagicMock()
+    lowercase_table.name = "hr-audit-lower"
+    lowercase_table.key_schema = [
+        {"AttributeName": "pk", "KeyType": "HASH"},
+        {"AttributeName": "sk", "KeyType": "RANGE"},
+    ]
+    lowercase_res = MagicMock()
+    lowercase_res.Table.return_value = lowercase_table
+    with patch("hr_assistant.aws_dynamodb.boto3.resource", return_value=lowercase_res):
+        log_qa_interaction("s2", "Q?", "A.", table_name="hr-audit-lower", region_name="ap-south-2")
+    lower_item = lowercase_table.put_item.call_args.kwargs["Item"]
+    assert lower_item["pk"] == "SESSION#s2"
+    assert lower_item["sk"].startswith("MSG#")
 
 
 def test_cognito_auth_disabled_and_enabled(monkeypatch):
@@ -163,6 +194,24 @@ def test_history_endpoint(monkeypatch):
         "user_id": "anonymous",
         "items": [{"question": "Q", "answer": "A"}],
     }
+
+
+def test_auth_status_and_cognito_login_endpoint(monkeypatch):
+    monkeypatch.setattr(config, "COGNITO_USER_POOL_ID", "ap-south-2_Pool")
+    monkeypatch.setattr(config, "COGNITO_APP_CLIENT_ID", "client-123")
+    client = TestClient(api.app)
+
+    status_res = client.get("/auth-status")
+    assert status_res.status_code == 200
+    assert status_res.json() == {"cognito_enabled": True}
+
+    fake_cognito = MagicMock()
+    fake_cognito.initiate_auth.return_value = {"AuthenticationResult": {"IdToken": "jwt-id-token"}}
+    with patch("api.boto3.client", return_value=fake_cognito):
+        login_res = client.post("/login", json={"username": "hruser1", "password": "pw"})
+
+    assert login_res.status_code == 200
+    assert login_res.json() == {"id_token": "jwt-id-token", "username": "hruser1"}
 
 
 def test_cloudwatch_emf_metric_and_xray_noop(monkeypatch, capsys):
@@ -308,3 +357,82 @@ def test_resolve_elasticache_redis_url_via_boto3(monkeypatch):
         resolved = aws_cache.resolve_elasticache_redis_url(region_name="ap-south-2")
 
     assert resolved == "rediss://hr-cache.serverless.aps2.cache.amazonaws.com:6379/0"
+
+
+def test_direct_cloudwatch_metrics_and_logs(monkeypatch):
+    from hr_assistant import aws_observability
+
+    fake_cw = MagicMock()
+    with patch("hr_assistant.aws_observability.boto3.client", return_value=fake_cw):
+        aws_observability._push_cloudwatch_metric(
+            "QuestionCount", 1, "Count", {"Environment": "production", "Provider": "groq"}
+        )
+
+    fake_cw.put_metric_data.assert_called_once()
+    call_kwargs = fake_cw.put_metric_data.call_args.kwargs
+    assert call_kwargs["Namespace"] == config.CLOUDWATCH_NAMESPACE
+    assert call_kwargs["MetricData"][0]["MetricName"] == "QuestionCount"
+
+    fake_logs = MagicMock()
+    handler = aws_observability.CloudWatchLogHandler(
+        log_group="/hr-assistant/test", stream_name="test-stream", region_name="ap-south-2"
+    )
+    handler._send_batch(fake_logs, [{"timestamp": 1000, "message": "hello"}])
+    fake_logs.create_log_group.assert_called_once_with(logGroupName="/hr-assistant/test")
+    fake_logs.create_log_stream.assert_called_once_with(
+        logGroupName="/hr-assistant/test", logStreamName="test-stream"
+    )
+    fake_logs.put_log_events.assert_called_once()
+
+
+def test_load_s3_zip_archive_and_sqs_poller(monkeypatch):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("leave_policy.txt", "Annual leave is 20 days.")
+        zf.writestr("__MACOSX/._leave_policy.txt", "ignored")
+        zf.writestr("notes.md", "WFH up to 3 days per week.")
+    zip_bytes = buf.getvalue()
+
+    with patch("hr_assistant.aws_storage.download_s3_object", return_value=zip_bytes):
+        docs = load_s3_documents("hr-rag", "hr_bundle.zip", use_textract=True, region_name="ap-south-2")
+
+    assert len(docs) == 2
+    assert docs[0].metadata["source"] == "s3://hr-rag/hr_bundle.zip#leave_policy.txt"
+    assert "20 days" in docs[0].page_content
+    assert docs[1].metadata["source"] == "s3://hr-rag/hr_bundle.zip#notes.md"
+
+    fake_sqs = MagicMock()
+    fake_sqs.receive_message.return_value = {
+        "Messages": [
+            {
+                "ReceiptHandle": "rh-123",
+                "Body": json.dumps(
+                    {
+                        "Records": [
+                            {
+                                "s3": {
+                                    "bucket": {"name": "hr-rag"},
+                                    "object": {"key": "hr_bundle.zip"},
+                                }
+                            }
+                        ]
+                    }
+                ),
+            }
+        ]
+    }
+    monkeypatch.setattr(config, "SQS_QUEUE_URL", "https://sqs.ap-south-2.amazonaws.com/123/hr-doc-ingest-queue")
+    with patch("ingest_worker.boto3.client", return_value=fake_sqs), patch(
+        "ingest_worker.handler", return_value={"ingested_files": 1, "ingested_chunks": 2}
+    ) as mock_handler:
+        processed = ingest_worker.poll_sqs_queue(once=True)
+
+    assert processed == 1
+    mock_handler.assert_called_once()
+    fake_sqs.delete_message.assert_called_once_with(
+        QueueUrl="https://sqs.ap-south-2.amazonaws.com/123/hr-doc-ingest-queue",
+        ReceiptHandle="rh-123",
+    )

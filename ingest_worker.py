@@ -7,8 +7,11 @@ Supports:
   3. Direct Amazon EventBridge 'Object Created' events (source: 'aws.s3')
 """
 
+import argparse
 import json
 from urllib.parse import unquote_plus
+
+import boto3
 
 from hr_assistant import config
 from hr_assistant.aws_cache import invalidate_qa_cache
@@ -72,6 +75,9 @@ def handler(event: dict, _context=None) -> dict:
                 use_textract=config.TEXTRACT_ENABLED,
                 region_name=config.AWS_REGION,
             )
+            if not documents:
+                logger.warning("No readable text extracted from 's3://%s/%s'; skipping.", bucket, key)
+                continue
             chunks = split_into_chunks(documents)
             upsert_documents_to_vector_store(chunks)
             total_chunks += len(chunks)
@@ -88,3 +94,43 @@ def handler(event: dict, _context=None) -> dict:
         "ingested_chunks": total_chunks,
         "sources": processed_keys,
     }
+
+
+def poll_sqs_queue(
+    queue_url: str | None = None,
+    max_messages: int = 5,
+    wait_seconds: int = 10,
+    once: bool = False,
+) -> int:
+    """Long-poll Amazon SQS for S3 upload events and re-index documents into Qdrant."""
+    resolved_url = queue_url or config.SQS_QUEUE_URL
+    if not resolved_url:
+        raise ValueError("Missing SQS_QUEUE_URL in .env or AWS Secrets Manager.")
+
+    sqs = boto3.client("sqs", region_name=config.AWS_REGION)
+    processed_count = 0
+    logger.info("Polling SQS queue '%s' (once=%s)...", resolved_url, once)
+
+    while True:
+        resp = sqs.receive_message(
+            QueueUrl=resolved_url,
+            MaxNumberOfMessages=max_messages,
+            WaitTimeSeconds=wait_seconds,
+        )
+        messages = resp.get("Messages", [])
+        for msg in messages:
+            sqs_event = {"Records": [{"eventSource": "aws:sqs", "body": msg.get("Body", "{}")}]}
+            handler(sqs_event)
+            sqs.delete_message(QueueUrl=resolved_url, ReceiptHandle=msg["ReceiptHandle"])
+            processed_count += 1
+
+        if once:
+            return processed_count
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Poll SQS for S3 HR document upload events.")
+    parser.add_argument("--queue-url", default=None, help="SQS Queue URL (defaults to SQS_QUEUE_URL env/secret)")
+    parser.add_argument("--once", action="store_true", help="Process one poll batch and exit")
+    args = parser.parse_args()
+    poll_sqs_queue(queue_url=args.queue_url, once=args.once)

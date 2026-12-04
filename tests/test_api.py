@@ -26,7 +26,9 @@ def test_chat_ui_endpoints():
         assert 'fetch("/ask"' in response.text
 
 
-def test_ask_endpoint_returns_answer():
+def test_ask_endpoint_returns_answer(monkeypatch):
+    monkeypatch.setattr(api.config, "COGNITO_USER_POOL_ID", None)
+    monkeypatch.setattr(api.config, "REDIS_RATE_LIMIT_PER_MIN", 0)
     api._agent = None
     fake_agent = MagicMock()
 
@@ -42,12 +44,16 @@ def test_ask_endpoint_returns_answer():
     api._agent = None
 
 
-def test_ask_endpoint_rejects_blank_question():
+def test_ask_endpoint_rejects_blank_question(monkeypatch):
+    monkeypatch.setattr(api.config, "COGNITO_USER_POOL_ID", None)
+    monkeypatch.setattr(api.config, "REDIS_RATE_LIMIT_PER_MIN", 0)
     response = client.post("/ask", json={"question": "   "})
     assert response.status_code == 400
 
 
-def test_ask_endpoint_handles_rate_limit():
+def test_ask_endpoint_handles_rate_limit(monkeypatch):
+    monkeypatch.setattr(api.config, "COGNITO_USER_POOL_ID", None)
+    monkeypatch.setattr(api.config, "REDIS_RATE_LIMIT_PER_MIN", 0)
     api._agent = MagicMock()
     dummy_resp = httpx.Response(429, request=httpx.Request("POST", "https://api.groq.com"))
     err = groq.RateLimitError("rate limit", response=dummy_resp, body=None)

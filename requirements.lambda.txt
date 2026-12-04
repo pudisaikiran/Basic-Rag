@@ -21,4 +21,5 @@ PyJWT[crypto]
 langchain-aws
 aws-xray-sdk
 redis
+pypdf
 

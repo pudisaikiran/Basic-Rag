@@ -11,7 +11,11 @@ from hr_assistant import config
 from hr_assistant.agent import create_hr_agent
 from hr_assistant.aws_cache import get_cached_answer, set_cached_answer
 from hr_assistant.aws_dynamodb import log_qa_interaction
-from hr_assistant.aws_observability import emit_cloudwatch_metric, xray_subsegment
+from hr_assistant.aws_observability import (
+    configure_cloudwatch_logging,
+    emit_cloudwatch_metric,
+    xray_subsegment,
+)
 from hr_assistant.document_loader import load_document
 from hr_assistant.llm import get_llm
 from hr_assistant.splitter import split_into_chunks
@@ -29,6 +33,7 @@ from hr_assistant.tracing import check_langsmith_tracing
 
 from hr_assistant.logger import get_logger
 logger = get_logger(__name__)
+configure_cloudwatch_logging()
 
 
 # data ingestion
@@ -56,6 +61,12 @@ def build_vector_store_for_document(file_path: str = config.DATA_FILE_PATH):
 def build_hr_assistant(file_path: str = config.DATA_FILE_PATH):
     """Build the full RAG agent, ready to answer questions."""
     logger.info("Building HR assistant...")
+    if config.AWS_SECRET_NAME:
+        logger.info(
+            "Secrets Manager active ('%s'), loaded keys=%s",
+            config.AWS_SECRET_NAME,
+            config.LOADED_AWS_SECRET_KEYS,
+        )
     config.check_api_keys()
     check_langsmith_tracing()
 

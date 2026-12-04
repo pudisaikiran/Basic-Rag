@@ -23,12 +23,14 @@ def load_aws_secrets(
     if not secret_name:
         return {}
 
+    print(f"[SecretsManager] Loading runtime secrets from '{secret_name}' (region={region_name})...", flush=True)
     logger.info("Loading runtime secrets from AWS Secrets Manager: '%s'", secret_name)
     client = boto3.client("secretsmanager", region_name=region_name)
     response = client.get_secret_value(SecretId=secret_name)
 
     secret_string = response.get("SecretString")
     if not secret_string:
+        print(f"[SecretsManager] Warning: secret '{secret_name}' has no SecretString payload", flush=True)
         logger.warning("Secrets Manager secret '%s' has no SecretString payload", secret_name)
         return {}
 
@@ -42,5 +44,7 @@ def load_aws_secrets(
             os.environ[key] = str_value
             loaded[key] = str_value
 
-    logger.info("Loaded %d secret key(s) from Secrets Manager", len(loaded))
+    key_names = sorted(loaded.keys())
+    print(f"[SecretsManager] Loaded {len(loaded)} key(s) from '{secret_name}': {key_names}", flush=True)
+    logger.info("Loaded %d secret key(s) from Secrets Manager '%s': %s", len(loaded), secret_name, key_names)
     return loaded

@@ -10,11 +10,16 @@ load_dotenv()
 
 AWS_REGION = os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION", "ap-south-2")
 AWS_SECRET_NAME = os.getenv("AWS_SECRET_NAME")
+LOADED_AWS_SECRET_KEYS: list[str] = []
 
 if AWS_SECRET_NAME:
+    from botocore.exceptions import BotoCoreError
     from hr_assistant.aws_secrets import load_aws_secrets
 
-    load_aws_secrets(AWS_SECRET_NAME, region_name=AWS_REGION)
+    try:
+        LOADED_AWS_SECRET_KEYS = sorted(load_aws_secrets(AWS_SECRET_NAME, region_name=AWS_REGION).keys())
+    except BotoCoreError as exc:
+        print(f"[SecretsManager] Warning: could not reach AWS Secrets Manager '{AWS_SECRET_NAME}': {exc}", flush=True)
 
 ## ENV VAR / SECRET - LLMS
 
@@ -65,10 +70,12 @@ BEDROCK_EMBEDDING_MODEL_ID = os.getenv("BEDROCK_EMBEDDING_MODEL_ID", "amazon.tit
 
 ## ENTERPRISE AWS SERVICES (ALL FEATURE-FLAGGED BY ENV VARS)
 
-# Storage & Document OCR (S3 + Textract)
+# Storage, Queue & Document OCR (S3 + SQS + Textract; Textract uses ap-south-1 when app region is ap-south-2)
 S3_BUCKET_NAME = os.getenv("S3_BUCKET_NAME")
 S3_DOCUMENT_KEY = os.getenv("S3_DOCUMENT_KEY", "hr_policy.txt")
+SQS_QUEUE_URL = os.getenv("SQS_QUEUE_URL")
 TEXTRACT_ENABLED = os.getenv("TEXTRACT_ENABLED", "false").lower() == "true"
+TEXTRACT_REGION = os.getenv("TEXTRACT_REGION") or ("ap-south-1" if AWS_REGION == "ap-south-2" else AWS_REGION)
 
 # Persistence & Audit Logs (DynamoDB)
 DYNAMODB_TABLE_NAME = os.getenv("DYNAMODB_TABLE_NAME")
@@ -85,8 +92,10 @@ COGNITO_USER_POOL_ID = os.getenv("COGNITO_USER_POOL_ID")
 COGNITO_APP_CLIENT_ID = os.getenv("COGNITO_APP_CLIENT_ID")
 COGNITO_REGION = os.getenv("COGNITO_REGION") or AWS_REGION
 
-# Monitoring & Tracing (CloudWatch EMF Metrics + AWS X-Ray)
+# Monitoring & Tracing (CloudWatch EMF/Direct Metrics, CloudWatch Logs + AWS X-Ray)
 CLOUDWATCH_NAMESPACE = os.getenv("CLOUDWATCH_NAMESPACE", "HRPolicyAssistant")
+CLOUDWATCH_PUSH_METRICS = os.getenv("CLOUDWATCH_PUSH_METRICS", "false").lower() == "true"
+CLOUDWATCH_LOG_GROUP = os.getenv("CLOUDWATCH_LOG_GROUP")
 ENABLE_XRAY = os.getenv("ENABLE_XRAY", "false").lower() == "true"
 
 ## CHUNK / TEXT SPLITTING CONFIG

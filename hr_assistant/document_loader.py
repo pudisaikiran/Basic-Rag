@@ -25,6 +25,7 @@ def load_document(
             key=key,
             use_textract=config.TEXTRACT_ENABLED,
             region_name=config.AWS_REGION,
+            textract_region=config.TEXTRACT_REGION,
         )
 
     if file_path.lower().endswith(OCR_EXTENSIONS) or config.TEXTRACT_ENABLED:

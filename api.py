@@ -4,12 +4,15 @@ Local run:   uvicorn api:app --reload
 Lambda CMD:  api.handler
 """
 
+import boto3
+from botocore.exceptions import ClientError
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 import groq
 from mangum import Mangum
 from pydantic import BaseModel, Field
 
+from hr_assistant import config
 from hr_assistant.aws_auth import get_current_user
 from hr_assistant.aws_cache import check_rate_limit
 from hr_assistant.aws_dynamodb import get_session_history
@@ -42,6 +45,11 @@ class AskResponse(BaseModel):
     answer: str
 
 
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1)
+    password: str = Field(..., min_length=1)
+
+
 CHAT_HTML = """<!doctype html>
 <html lang="en">
 <head>
@@ -52,9 +60,14 @@ CHAT_HTML = """<!doctype html>
     body { font-family: system-ui, -apple-system, sans-serif; background: #f5f7fb; margin: 0; color: #1f2937; }
     .wrap { max-width: 760px; margin: 24px auto; padding: 0 16px; }
     .card { background: #fff; border-radius: 12px; box-shadow: 0 2px 10px rgba(0,0,0,.06); overflow: hidden; display: flex; flex-direction: column; height: 86vh; }
-    .head { padding: 16px 20px; border-bottom: 1px solid #e5e7eb; }
+    .head { padding: 16px 20px; border-bottom: 1px solid #e5e7eb; display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
     .head h1 { margin: 0; font-size: 20px; }
     .head p { margin: 4px 0 0; font-size: 13px; color: #6b7280; }
+    .auth { display: none; gap: 6px; padding: 10px 16px; background: #f8fafc; border-bottom: 1px solid #e5e7eb; align-items: center; flex-wrap: wrap; font-size: 13px; }
+    .auth input { padding: 6px 10px; font-size: 13px; max-width: 190px; }
+    .auth button { padding: 6px 12px; font-size: 13px; }
+    .badge { color: #065f46; background: #d1fae5; padding: 4px 10px; border-radius: 999px; font-weight: 600; }
+    .secondary { background: #4b5563; }
     .msgs { flex: 1; overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 12px; }
     .msg { max-width: 82%; padding: 10px 14px; border-radius: 10px; line-height: 1.45; white-space: pre-wrap; font-size: 14px; }
     .user { align-self: flex-end; background: #2563eb; color: #fff; }
@@ -70,8 +83,18 @@ CHAT_HTML = """<!doctype html>
   <div class="wrap">
     <div class="card">
       <div class="head">
-        <h1>HR Policy Assistant</h1>
-        <p>Serverless API Gateway + AWS Lambda</p>
+        <div>
+          <h1>HR Policy Assistant</h1>
+          <p>Serverless API Gateway + AWS Lambda</p>
+        </div>
+        <button id="histBtn" class="secondary" type="button" style="display:none;padding:6px 12px;font-size:13px;">Load History</button>
+      </div>
+      <div id="authBar" class="auth">
+        <input id="u" type="text" placeholder="Cognito email or username" />
+        <input id="p" type="password" placeholder="Password" />
+        <button id="loginBtn" type="button">Sign in</button>
+        <span id="authStatus"></span>
+        <button id="logoutBtn" class="secondary" type="button" style="display:none;">Sign out</button>
       </div>
       <div id="msgs" class="msgs"></div>
       <form id="form">
@@ -85,6 +108,16 @@ CHAT_HTML = """<!doctype html>
     const form = document.getElementById("form");
     const input = document.getElementById("q");
     const btn = document.getElementById("btn");
+    const authBar = document.getElementById("authBar");
+    const authStatus = document.getElementById("authStatus");
+    const loginBtn = document.getElementById("loginBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+    const histBtn = document.getElementById("histBtn");
+    const uIn = document.getElementById("u");
+    const pIn = document.getElementById("p");
+
+    const sessionId = localStorage.getItem("hr_session_id") || ("web-" + Math.random().toString(36).slice(2, 10));
+    localStorage.setItem("hr_session_id", sessionId);
 
     function addMsg(text, cls) {
       const div = document.createElement("div");
@@ -95,6 +128,87 @@ CHAT_HTML = """<!doctype html>
       return div;
     }
 
+    function renderAuth() {
+      const tok = sessionStorage.getItem("hr_id_token");
+      const user = sessionStorage.getItem("hr_user");
+      if (tok) {
+        uIn.style.display = pIn.style.display = loginBtn.style.display = "none";
+        logoutBtn.style.display = histBtn.style.display = "inline-block";
+        authStatus.className = "badge";
+        authStatus.textContent = "Signed in: " + (user || "Cognito user");
+      } else {
+        uIn.style.display = pIn.style.display = loginBtn.style.display = "inline-block";
+        logoutBtn.style.display = "none";
+        authStatus.className = "";
+        authStatus.textContent = "";
+      }
+    }
+
+    (async () => {
+      try {
+        const res = await fetch("/auth-status");
+        const cfg = await res.json();
+        if (cfg.cognito_enabled) {
+          authBar.style.display = "flex";
+          renderAuth();
+        } else {
+          histBtn.style.display = "inline-block";
+        }
+      } catch (_) {}
+    })();
+
+    loginBtn.addEventListener("click", async () => {
+      const username = uIn.value.trim();
+      const password = pIn.value;
+      if (!username || !password) return;
+      authStatus.textContent = "Signing in...";
+      try {
+        const res = await fetch("/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          authStatus.textContent = data.detail || "Login failed";
+          return;
+        }
+        sessionStorage.setItem("hr_id_token", data.id_token);
+        sessionStorage.setItem("hr_user", data.username);
+        pIn.value = "";
+        renderAuth();
+      } catch (err) {
+        authStatus.textContent = "Login error: " + err.message;
+      }
+    });
+
+    logoutBtn.addEventListener("click", () => {
+      sessionStorage.removeItem("hr_id_token");
+      sessionStorage.removeItem("hr_user");
+      renderAuth();
+    });
+
+    histBtn.addEventListener("click", async () => {
+      const headers = {};
+      const tok = sessionStorage.getItem("hr_id_token");
+      if (tok) headers["Authorization"] = "Bearer " + tok;
+      const res = await fetch("/history/" + encodeURIComponent(sessionId), { headers });
+      const data = await res.json();
+      if (!res.ok) {
+        addMsg(data.detail || "Unable to load history", "err");
+        return;
+      }
+      msgs.innerHTML = "";
+      if (!data.items || data.items.length === 0) {
+        addMsg("No saved DynamoDB history yet for session: " + sessionId, "bot");
+        return;
+      }
+      for (const item of data.items) {
+        addMsg(item.question, "user");
+        addMsg(item.answer, "bot");
+      }
+    });
+
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
       const question = input.value.trim();
@@ -104,10 +218,13 @@ CHAT_HTML = """<!doctype html>
       const thinking = addMsg("Thinking...", "bot");
       btn.disabled = true;
       try {
+        const headers = { "Content-Type": "application/json" };
+        const tok = sessionStorage.getItem("hr_id_token");
+        if (tok) headers["Authorization"] = "Bearer " + tok;
         const res = await fetch("/ask", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question }),
+          headers,
+          body: JSON.stringify({ question, session_id: sessionId }),
         });
         const data = await res.json();
         if (!res.ok) {
@@ -140,6 +257,38 @@ def chat_ui():
 def health():
     """Health check endpoint for API Gateway."""
     return {"status": "ok"}
+
+
+@app.get("/auth-status")
+def auth_status():
+    """Report whether Amazon Cognito authentication is enabled."""
+    return {"cognito_enabled": bool(config.COGNITO_USER_POOL_ID and config.COGNITO_APP_CLIENT_ID)}
+
+
+@app.post("/login")
+def login_endpoint(payload: LoginRequest):
+    """Authenticate a user with Amazon Cognito and return JWT tokens for the web UI."""
+    if not config.COGNITO_USER_POOL_ID or not config.COGNITO_APP_CLIENT_ID:
+        raise HTTPException(status_code=400, detail="Amazon Cognito login is not configured.")
+
+    cognito = boto3.client("cognito-idp", region_name=config.COGNITO_REGION or config.AWS_REGION)
+    try:
+        resp = cognito.initiate_auth(
+            AuthFlow="USER_PASSWORD_AUTH",
+            ClientId=config.COGNITO_APP_CLIENT_ID,
+            AuthParameters={"USERNAME": payload.username, "PASSWORD": payload.password},
+        )
+    except ClientError as exc:
+        msg = exc.response.get("Error", {}).get("Message", "Invalid username or password.")
+        raise HTTPException(status_code=401, detail=msg) from exc
+
+    auth = resp.get("AuthenticationResult")
+    if not auth or not auth.get("IdToken"):
+        raise HTTPException(
+            status_code=401,
+            detail=f"Additional auth challenge required: {resp.get('ChallengeName', 'unknown')}",
+        )
+    return {"id_token": auth["IdToken"], "username": payload.username}
 
 
 @app.post("/ask", response_model=AskResponse)
